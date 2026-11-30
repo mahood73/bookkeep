@@ -10,11 +10,13 @@ from pydantic import BaseModel
 import structlog
 import hashlib
 import json
+from datetime import datetime, timezone
 
 from ..database import get_db
 from ..models import Book, ProwlarrServer, DownloadClient, DownloadTask, AppSettings, DirectDownloadSettings
 from app.auth import require_admin, get_current_user
 from app import models
+from app.cache import delete_cached, clear_cache_pattern, make_cache_key
 from ..downloads.prowlarr import ProwlarrSource
 from ..downloads import DownloadOrchestrator, SearchError
 from ..downloads.handlers.direct import get_download_log
@@ -357,6 +359,20 @@ async def start_download(
                 status_code=500,
                 detail="Failed to start download"
             )
+
+        # A selected release must enter the same request lifecycle as an
+        # automatically selected release. Failed starts retain their old state.
+        changed = db.query(models.BookRequest).filter(
+            models.BookRequest.book_id == request.book_id,
+            models.BookRequest.format == request.format_type,
+            models.BookRequest.status.in_(("approved", "not_found")),
+        ).update({models.BookRequest.status: "processing",
+                  models.BookRequest.updated_at: datetime.now(timezone.utc)}, synchronize_session=False)
+        db.commit()
+        if changed:
+            if book.hardcover_id:
+                await delete_cached(make_cache_key("requests_by_hardcover", hardcover_id=book.hardcover_id))
+            await clear_cache_pattern("requests_by_hardcover_batch:*")
 
         logger.info(
             "download_started",

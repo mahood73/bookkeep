@@ -219,3 +219,24 @@ def test_failed_import_keeps_the_task_and_original_files(retry_library):
     assert task.download_path == str(source)
     assert source.read_bytes() == b"retained fixture"
     lib.worker.assert_not_called()
+
+
+@pytest.mark.parametrize('status', ['approved', 'not_found', 'denied', 'pending'])
+@pytest.mark.parametrize('starts', [True, False])
+def test_manual_selection_updates_request_only_after_download_starts(retry_library, monkeypatch, status, starts):
+    lib = retry_library
+    user = models.User(username='fixture', email='fixture@example.invalid')
+    lib.db.add(user)
+    lib.db.flush()
+    req = models.BookRequest(book_id=lib.book.id, user_id=user.id, format='ebook', status=status)
+    other = models.BookRequest(book_id=lib.book.id, user_id=user.id, format='audiobook', status='approved')
+    lib.db.add_all([req, other])
+    lib.db.commit()
+    if not starts:
+        lib.worker.return_value.start.side_effect = RuntimeError('fixture worker failure')
+    response = lib.client.post('/api/downloads/download', json=dict(book_id=lib.book.id, release_title='Fixture selected release', download_url='https://fixture.invalid/download', protocol='direct', format_type='ebook', indexer='fixture', size_bytes=1024))
+    assert response.status_code == (200 if starts else 500)
+    lib.db.expire_all()
+    expected = 'processing' if starts and status in ('approved', 'not_found') else status
+    assert lib.db.get(models.BookRequest, req.id).status == expected
+    assert lib.db.get(models.BookRequest, other.id).status == 'approved'
