@@ -138,7 +138,7 @@ def update_job_in_db(job_name: str):
         db.close()
 
 
-def add_job(job_name: str, func: Callable, interval_seconds: int):
+def add_job(job_name: str, func: Callable, interval_seconds: int, next_run_time=None):
     """Add or replace a job with the given interval"""
     sched = get_scheduler()
     
@@ -148,9 +148,14 @@ def add_job(job_name: str, func: Callable, interval_seconds: int):
     
     # Add the job with interval trigger
     trigger = IntervalTrigger(seconds=interval_seconds, timezone='UTC')
+    # Restore one overdue run promptly; do not replay every missed interval.
+    restored = {}
+    if next_run_time is not None:
+        restored["next_run_time"] = max(as_utc(next_run_time), utc_now())
     sched.add_job(
         func,
         trigger=trigger,
+        **restored,
         id=job_name,
         name=job_name,
         replace_existing=True,
@@ -316,11 +321,19 @@ async def initialize_jobs():
                     is_enabled=True,
                 )
                 db.add(schedule)
-            
+                # add_job persists its deadline through a separate session.
+                db.commit()
+
+            if not schedule.is_enabled:
+                continue
+            deadline = schedule.next_execution
+            if deadline is None and schedule.last_execution is not None:
+                deadline = as_utc(schedule.last_execution) + timedelta(seconds=interval)
+
             # Add job to scheduler
             func = get_job_function(job_name)
             if func:
-                add_job(job_name, func, interval)
+                add_job(job_name, func, interval, next_run_time=deadline)
                 logger.info("job_initialized", job_name=job_name, interval_seconds=interval)
         
         db.commit()

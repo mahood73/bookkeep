@@ -833,17 +833,17 @@ async def delete_request(
 
 
 async def update_processing_requests_status(db: Session) -> None:
-    """Background task to check DownloadTask table and update processing requests."""
+    """Reconcile imported formats, then apply timeouts only to processing requests."""
     try:
         from sqlalchemy.orm import joinedload
         not_found_after = timedelta(hours=6)
         now = datetime.now(timezone.utc)
 
-        # Get all processing requests
+        # Recover existing outstanding requests as well as active processing requests.
         processing_requests = db.query(models.BookRequest).options(
             joinedload(models.BookRequest.book)
         ).filter(
-            models.BookRequest.status == "processing"
+            models.BookRequest.status.in_(("pending", "approved", "processing", "not_found"))
         ).all()
 
         if not processing_requests:
@@ -853,6 +853,7 @@ async def update_processing_requests_status(db: Session) -> None:
         logger.info("checking_processing_requests", count=len(processing_requests))
 
         updated_count = 0
+        changed_hardcover_ids = set()
         for req in processing_requests:
             if not req.book:
                 logger.warning("request_missing_book", request_id=req.id)
@@ -868,6 +869,7 @@ async def update_processing_requests_status(db: Session) -> None:
 
             if completed_task:
                 req.status = "available"
+                changed_hardcover_ids.add(req.book.hardcover_id)
                 req.updated_at = now
 
                 # Set per-format availability on the book
@@ -883,6 +885,10 @@ async def update_processing_requests_status(db: Session) -> None:
                           book_title=req.book.title,
                           format=req.format,
                           task_id=completed_task.id)
+                continue
+
+            # Unfulfilled approvals and pending requests keep their existing state.
+            if req.status != "processing":
                 continue
 
             # No completed task — check if we should mark as not_found
@@ -909,6 +915,7 @@ async def update_processing_requests_status(db: Session) -> None:
 
             if (now - last_touch) >= not_found_after:
                 req.status = "not_found"
+                changed_hardcover_ids.add(req.book.hardcover_id)
                 req.updated_at = now
                 updated_count += 1
                 logger.info("request_marked_not_found",
@@ -923,6 +930,9 @@ async def update_processing_requests_status(db: Session) -> None:
 
         if updated_count > 0:
             db.commit()
+            for hardcover_id in changed_hardcover_ids - {None}:
+                await delete_cached(make_cache_key("requests_by_hardcover", hardcover_id=hardcover_id))
+            await clear_cache_pattern("requests_by_hardcover_batch:*")
             logger.info("processing_requests_updated",
                        updated_count=updated_count,
                        total_checked=len(processing_requests))
