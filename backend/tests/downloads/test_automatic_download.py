@@ -90,6 +90,7 @@ def test_overlapping_manual_selection_does_not_create_a_second_task(library):
 @pytest.mark.parametrize('changes', [
     {'title': 'Another Book'}, {'metadata': {'author': 'Another Author'}},
     {'metadata': {}}, {'language': None}, {'language': 'de'},
+    {'language': ''}, {'language': 'unknown'}, {'language': ' EN-US '},
     {'format': 'mp3'}, {'format': None}, {'title': 'The Gentleman: a sequel'},
 ])
 def test_uncertain_identity_language_or_format_stays_for_manual_selection(library, monkeypatch, changes):
@@ -289,3 +290,17 @@ async def test_retry_reports_source_failure_with_safe_http_result(library, monke
         await downloads.auto_download(library.book.id, 'ebook', db=library.db, current_user=Mock())
     assert caught.value.status_code == 502
     assert caught.value.detail == 'Prowlarr search failed; retry manually.'
+
+
+@pytest.mark.parametrize('language', ['en', ' ENG ', 'English'])
+def test_automatic_language_eligibility_remains_independent(library, monkeypatch, language):
+    # Manual All languages is a display preference, never backend eligibility.
+    fixture_sources(monkeypatch, direct=[
+        direct_release(language='de', quality_score=100),
+        direct_release(language=None, quality_score=99),
+        direct_release(language=language, quality_score=70),
+    ])
+    task = DownloadOrchestrator(library.db).search_and_download(library.book)
+    assert task is not None
+    import json
+    assert json.loads(task.release_data_json)['language'] == language

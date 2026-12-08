@@ -15,8 +15,10 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Download, Search, HardDrive, Wifi, BookOpen, Headphones, CheckCircle, RefreshCw, XCircle, ExternalLink, Globe } from 'lucide-react';
 import { DirectDownloadProgress } from '@/components/books/DirectDownloadProgress';
 import { Progress } from '@/components/ui/progress';
-import { downloadsApi, ReleaseInfo, booksApi, directDownloadApi } from '@/lib/api';
+import { downloadsApi, ReleaseInfo, SearchResponse, booksApi, directDownloadApi } from '@/lib/api';
 import { toast } from 'sonner';
+import { filterManualReleases, releaseLanguageLabel } from '@/lib/manual-release-language';
+import { DirectSearchLanguageFilter } from './DirectSearchLanguageFilter';
 
 interface SearchReleaseDialogProps {
   book: {
@@ -49,6 +51,13 @@ export function SearchReleaseDialog({
 }: SearchReleaseDialogProps) {
   const queryClient = useQueryClient();
   const [activeTab, setActiveTab] = useState<'ebook' | 'audiobook'>(formatType);
+
+  const [englishOnly, setEnglishOnly] = useState(true);
+
+  // Reset each new search session to the safe manual default.
+  useEffect(() => {
+    if (open) setEnglishOnly(true);
+  }, [open, book.id, book.hardcoverId, book.title, sourceFilter]);
 
   // Track download states for each release URL
   // States: 'pending' (spinner only), 'downloading' (progress bar), 'complete' (badge)
@@ -166,6 +175,14 @@ export function SearchReleaseDialog({
     retry: false, // Don't retry on timeout
     gcTime: 0, // Don't cache failed results
   });
+
+  // Filter only direct releases, leaving cached provider results and automatic
+  // download eligibility untouched. Filtering retains the provider quality order.
+  const ebookReleases = filterManualReleases(ebookSearchResults?.releases ?? [], englishOnly);
+  const audiobookReleases = filterManualReleases(audiobookSearchResults?.releases ?? [], englishOnly);
+  const showLanguageFilter = sourceFilter === 'direct' ||
+    [ebookSearchResults, audiobookSearchResults].some(results =>
+      results?.releases.some(release => release.protocol === 'direct'));
 
   // Fetch download tasks for this book to track progress
   const { data: downloadTasks = [] } = useQuery({
@@ -336,7 +353,8 @@ export function SearchReleaseDialog({
   // Helper function to render release results for a specific format
   const renderReleaseResults = (
     formatType: 'ebook' | 'audiobook',
-    searchResults: any,
+    searchResults: SearchResponse | undefined,
+    releases: ReleaseInfo[],
     isSearching: boolean,
     searchError: Error | null
   ) => {
@@ -385,12 +403,23 @@ export function SearchReleaseDialog({
       );
     }
 
+    const hiddenCount = searchResults.releases.length - releases.length;
     return (
       <div className="space-y-3">
-        <div className="text-sm text-muted-foreground mb-4">
-          Found {searchResults.total} release{searchResults.total !== 1 ? 's' : ''}
+        <div className="text-sm text-muted-foreground mb-4" role="status">
+          Found {releases.length} release{releases.length !== 1 ? 's' : ''}
+          {hiddenCount > 0 && ` (${hiddenCount} direct release${hiddenCount !== 1 ? 's' : ''} hidden by English-only filter)`}
         </div>
-        {searchResults.releases.map((release: ReleaseInfo, index: number) => {
+        {releases.length === 0 && (
+          <div className="py-8 text-center space-y-3">
+            <h3 className="text-lg font-semibold">No English Releases Found</h3>
+            <p className="text-sm text-muted-foreground">
+              Direct download sources returned results, but none have English language metadata.
+            </p>
+            <Button variant="outline" onClick={() => setEnglishOnly(false)}>Show all languages</Button>
+          </div>
+        )}
+        {releases.map((release: ReleaseInfo, index: number) => {
           // Find the task in the tasks list - use loose equality for book_id
           const task = downloadTasks.find((t: any) =>
             t.book_id == bookId &&
@@ -461,9 +490,9 @@ export function SearchReleaseDialog({
                       {release.format}
                     </Badge>
                   )}
-                  {release.language && (
+                  {(release.protocol === 'direct' || release.language) && (
                     <Badge variant="outline" className="text-muted-foreground">
-                      {release.language}
+                      {release.protocol === 'direct' ? releaseLanguageLabel(release.language) : release.language}
                     </Badge>
                   )}
                   <Badge variant="outline" className="text-muted-foreground">
@@ -599,6 +628,10 @@ export function SearchReleaseDialog({
           </DialogDescription>
         </DialogHeader>
 
+        {showLanguageFilter && (
+          <DirectSearchLanguageFilter englishOnly={englishOnly} onChange={setEnglishOnly} />
+        )}
+
         {(isEnsuring || isLoadingBook) ? (
           <div className="space-y-4">
             {[1, 2, 3].map((i) => (
@@ -653,9 +686,9 @@ export function SearchReleaseDialog({
                 <TabsTrigger value="ebook" className="flex items-center gap-2">
                   <BookOpen className="h-4 w-4" />
                   Ebooks
-                  {ebookSearchResults && ebookSearchResults.total > 0 && (
+                  {ebookSearchResults && ebookReleases.length > 0 && (
                     <Badge variant="secondary" className="ml-1">
-                      {ebookSearchResults.total}
+                      {ebookReleases.length}
                     </Badge>
                   )}
                 </TabsTrigger>
@@ -664,9 +697,9 @@ export function SearchReleaseDialog({
                 <TabsTrigger value="audiobook" className="flex items-center gap-2">
                   <Headphones className="h-4 w-4" />
                   Audiobooks
-                  {audiobookSearchResults && audiobookSearchResults.total > 0 && (
+                  {audiobookSearchResults && audiobookReleases.length > 0 && (
                     <Badge variant="secondary" className="ml-1">
-                      {audiobookSearchResults.total}
+                      {audiobookReleases.length}
                     </Badge>
                   )}
                 </TabsTrigger>
@@ -676,7 +709,7 @@ export function SearchReleaseDialog({
             {!dbBook?.ebook_available && (
               <TabsContent value="ebook" className="mt-4">
                 <div className="max-h-[60vh] overflow-y-auto pr-2">
-                  {renderReleaseResults('ebook', ebookSearchResults, isSearchingEbooks, ebookSearchError)}
+                  {renderReleaseResults('ebook', ebookSearchResults, ebookReleases, isSearchingEbooks, ebookSearchError)}
                 </div>
               </TabsContent>
             )}
@@ -684,7 +717,7 @@ export function SearchReleaseDialog({
             {!dbBook?.audiobook_available && (
               <TabsContent value="audiobook" className="mt-4">
                 <div className="max-h-[60vh] overflow-y-auto pr-2">
-                  {renderReleaseResults('audiobook', audiobookSearchResults, isSearchingAudiobooks, audiobookSearchError)}
+                  {renderReleaseResults('audiobook', audiobookSearchResults, audiobookReleases, isSearchingAudiobooks, audiobookSearchError)}
                 </div>
               </TabsContent>
             )}
