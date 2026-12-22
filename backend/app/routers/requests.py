@@ -15,7 +15,7 @@ logger = structlog.get_logger(__name__)
 router = APIRouter()
 
 def _normalize_book_genres(book: Optional[models.Book]) -> None:
-    if not book or not book.genres or not isinstance(book.genres, str):
+    if not book or not isinstance(book.genres, str):
         return
     book.__dict__["genres"] = [g.strip() for g in book.genres.split(",") if g.strip()]
 
